@@ -18,6 +18,7 @@
 }
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;scroll-behavior:auto}
+@media (hover:hover) and (pointer:fine){html{scrollbar-gutter:stable}}
 html.lenis,html.lenis body{height:auto}
 .lenis.lenis-smooth{scroll-behavior:auto!important}
 .lenis.lenis-stopped{overflow:hidden}
@@ -785,3 +786,27 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px soli
   .cform .mailform__fb{grid-column:1}
 }
 @media (prefers-reduced-motion:reduce){.ck{transition:opacity .2s;transform:none}.ck__sw,.ck__sw::after{transition:none}}
+
+/* entrée après changement de langue : le rideau reste fermé jusqu’à ce que main.js le lève */
+.lsw .curtain{visibility:visible}.lsw .curtain i{transform:none}
+/* repli si le JS ou gsap échoue : rien ne reste invisible ni masqué par le chargeur ou le rideau */
+.js-failed .ch>span{transform:none!important}
+.js-failed [data-split]{visibility:visible!important}
+.js-failed .hero__kicker,.js-failed .hero__foot,.js-failed .hero__clocks,.js-failed .tourbtn,.js-failed .dhero__k,.js-failed .dhero__lead,.js-failed .dhero__foot,.js-failed .phero__k,.js-failed .phero__tag,.js-failed .phero__back{opacity:1!important}
+.js-failed .loader,.js-failed .curtain{display:none!important}
+.js-failed .mi{opacity:1;transform:none}
+.js-failed .mo__f,.js-failed .gi__f{clip-path:none!important}
+.js-failed .manifesto__text .w{color:var(--ink)}
+
+/* page de politique de confidentialité */
+.prose--policy{padding-bottom:clamp(3rem,6vw,6rem)}
+.prose--policy h2{font-family:var(--serif);font-weight:400;font-size:clamp(1.5rem,2.4vw,2.1rem);line-height:1.15;margin:2.4rem 0 .8rem;max-width:30ch}
+.prose--policy p,.prose--policy li{max-width:68ch}
+.prose--policy ul{margin:.8rem 0 0 1.2rem;color:var(--ink2);font-size:1.08rem}
+.prose--policy a{text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
+.prose--policy code{font-size:.92em}
+.ptable{overflow-x:auto;margin:1rem 0;border:1px solid var(--ink);border-radius:14px;max-width:100%}
+.ptable table{border-collapse:collapse;width:100%;min-width:560px;font-size:.98rem}
+.ptable th,.ptable td{text-align:left;vertical-align:top;padding:.7rem .9rem;border-bottom:1px solid var(--line)}
+.ptable th{background:var(--bone);font-weight:700;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase}
+.ptable tr:last-child td{border-bottom:0}

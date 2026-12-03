@@ -18,6 +18,8 @@
 
   if (!window.gsap) return;
   gsap.registerPlugin(ScrollTrigger);
+  ScrollTrigger.config({ ignoreMobileResize: true }); /* la barre d’adresse mobile ne recalcule plus les repères en plein défilement */
+  try { history.scrollRestoration = 'manual'; } catch (e) { /* noop */ }
   gsap.config({ nullTargetWarn: false });
   root.classList.add(REDUCE ? 'no-motion' : 'is-motion');
   const CURSOR_FX = false; /* curseur personnalisé coupé (Richard, 2026-11-22) : passer à true pour le remettre */
@@ -185,6 +187,7 @@
     burger.setAttribute('aria-expanded', open);
     sheet.setAttribute('aria-hidden', !open);
     lockScroll(open);
+    const chat = document.getElementById('mjg-chat'); if (chat) chat.style.visibility = open ? 'hidden' : ''; // la bulle ne recouvre plus les liens du menu mobile ouvert
     if (open) {
       sheet.style.visibility = 'visible';
       gsap.to(sheet, { clipPath: `circle(150% at calc(100% - 38px) 38px)`, duration: REDUCE ? 0 : 0.9, ease: 'power3.inOut' });
@@ -196,20 +199,20 @@
   if (burger) burger.addEventListener('click', () => setSheet(!sheetOpen));
   window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetOpen) setSheet(false); });
 
-  // masquer la capsule en descendant, la montrer en remontant
-  let lastY = 0;
-  ScrollTrigger.create({
-    start: 0, end: 'max',
-    onUpdate: (self) => {
-      const y = self.scroll();
-      if (nav) nav.classList.toggle('is-hidden', y > 600 && self.direction === 1 && !sheetOpen);
-      lastY = y;
-      const bar = $('#rail-b'), num = $('#rail-n'), ru = $('.rail-ui');
-      if (ru) ru.style.opacity = y > innerHeight * 0.8 && self.progress < 0.975 ? 1 : 0;
-      if (bar) bar.style.transform = `scaleY(${self.progress.toFixed(4)})`;
-      if (num) num.textContent = String(Math.round(self.progress * 100)).padStart(2, '0');
-    },
-  });
+  // masquer la capsule en descendant, la montrer en remontant (avec seuil : une micro-inversion ne la fait plus clignoter)
+  let navLastY = 0, navAcc = 0;
+  function navScroll(self) {
+    const y = self.scroll(), d = y - navLastY; navLastY = y;
+    if (nav && d) {
+      if (y <= 600 || sheetOpen) { navAcc = 0; nav.classList.remove('is-hidden'); }
+      else { navAcc = Math.sign(d) === Math.sign(navAcc) ? navAcc + d : d; if (navAcc > 14) nav.classList.add('is-hidden'); else if (navAcc < -10) nav.classList.remove('is-hidden'); }
+    }
+    const bar = $('#rail-b'), num = $('#rail-n'), ru = $('.rail-ui');
+    if (ru) ru.style.opacity = y > innerHeight * 0.8 && self.progress < 0.975 ? 1 : 0;
+    if (bar) bar.style.transform = `scaleY(${self.progress.toFixed(4)})`;
+    if (num) num.textContent = String(Math.round(self.progress * 100)).padStart(2, '0');
+  }
+  ScrollTrigger.create({ start: 0, end: 'max', onUpdate: navScroll });
 
   // fil d’Ariane latéral : libellé de la section visible
   function initRailLabel(scope) {
@@ -230,7 +233,8 @@
   function initSticky() {
     if (!sticky) return;
     const target = $('.ctaband') || $('#foot');
-    ScrollTrigger.create({ start: () => innerHeight * 0.9, end: 'max', onUpdate: (self) => sticky.classList.toggle('is-gone', self.direction === 1), onLeaveBack: () => sticky.classList.add('is-gone') });
+    let stY = window.scrollY || 0, stAcc = 0;
+    ScrollTrigger.create({ start: () => innerHeight * 0.9, end: 'max', onUpdate: (self) => { const y = self.scroll(), d = y - stY; stY = y; if (!d) return; stAcc = Math.sign(d) === Math.sign(stAcc) ? stAcc + d : d; if (stAcc > 12) sticky.classList.add('is-gone'); else if (stAcc < -12) sticky.classList.remove('is-gone'); }, onLeaveBack: () => sticky.classList.add('is-gone') });
     sticky.classList.remove('is-hidden');
     sticky.classList.add('is-gone');
     if (!target) return;
@@ -296,13 +300,13 @@
   }
 
   /* ----------------------------------------------------------- révélation des titres en caractères (héros) */
-  function revealHeroChars(scope, delay = 0) {
+  function revealHeroChars(scope, delay = 0, onRest = null) {
     const chars = $$('.hero__name .ch > span, .dhero__t .ch > span, .phero__t .ch > span, .abhero .ch > span', scope);
     const rest = $$('.hero__kicker, .hero__foot, .hero__clocks, .tourbtn, .dhero__k, .dhero__lead, .dhero__foot, .phero__k, .phero__tag, .phero__back', scope);
-    if (REDUCE) { gsap.set(chars, { yPercent: 0, y: 0 }); gsap.set(rest, { opacity: 1 }); return; }
+    if (REDUCE) { gsap.set(chars, { yPercent: 0, y: 0 }); gsap.set(rest, { opacity: 1 }); onRest && onRest(); return; }
     const tl = gsap.timeline({ delay });
     tl.fromTo(chars, { yPercent: 106, y: 0 }, { yPercent: 0, y: 0, duration: 1.5, ease: 'expo.out', stagger: { each: 0.038, from: 'start' } }, 0);
-    tl.fromTo(rest, { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 1.2, ease: 'expo.out', stagger: 0.09, clearProps: 'transform' }, 0.35);
+    tl.fromTo(rest, { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 1.2, ease: 'expo.out', stagger: 0.09, clearProps: 'transform', onComplete: () => onRest && onRest() }, 0.35);
     const media = $('.hero__media, .dhero__media, .phero__media', scope);
     if (media) tl.fromTo(media, { scale: 1.14 }, { scale: 1, duration: 2.4, ease: 'expo.out' }, 0);
     return tl;
@@ -387,7 +391,6 @@
     mm.add('(min-width: 1px)', () => {
       gsap.to('.hero__name', { yPercent: -22, ease: 'none', scrollTrigger: { trigger: hero, start: 'top top', end: 'bottom top', scrub: true } });
       gsap.to('.hero__media', { yPercent: 14, scale: 1.06, ease: 'none', scrollTrigger: { trigger: hero, start: 'top top', end: 'bottom top', scrub: true } });
-      gsap.to('.hero__foot, .hero__kicker, .hero__clocks, .tourbtn', { opacity: 0, ease: 'none', scrollTrigger: { trigger: hero, start: '30% top', end: '75% top', scrub: true } });
       ScrollTrigger.create({ trigger: hero, start: 'top top', end: 'bottom top', onUpdate: (s) => stage && stage.setScroll(s.progress) });
     });
 
@@ -478,6 +481,15 @@
     return entry;
   }
 
+  /* fondu de sortie du héros : fromTo 1 → 0 sans rendu immédiat, armé quand la révélation d’entrée est finie */
+  function armHeroFade(scope, mm) {
+    const hero = $('#hero', scope);
+    if (!hero || !mm) return;
+    mm.add('(min-width: 1px)', () => {
+      gsap.fromTo('.hero__foot, .hero__kicker, .hero__clocks, .tourbtn', { opacity: 1 }, { opacity: 0, ease: 'none', immediateRender: false, scrollTrigger: { trigger: hero, start: '30% top', end: '75% top', scrub: true } });
+    });
+  }
+
   /* ----------------------------------------------------------- rail glissant */
   function initRail(scope) {
     const track = $('#rail-track', scope), bar = $('#rail-prog', scope);
@@ -492,6 +504,9 @@
     listen(track, 'click', (e) => { if (moved > 6) { e.preventDefault(); e.stopPropagation(); } }, true);
     listen(track, 'wheel', (e) => { if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { e.stopPropagation(); } }, { passive: true });
   }
+
+  /* la transition CSS (transform .7 s) des cartes se battait avec le tween gsap : coupée pendant l’entrée seulement */
+  const noTr = (el) => ({ onStart: () => { el.style.transition = 'none'; }, onComplete: () => { el.style.transition = ''; } });
 
   /* ----------------------------------------------------------- parallaxes génériques */
   function initParallax(scope) {
@@ -511,9 +526,9 @@
     $$('.about__fig .arch, .abhero__fig .arch', scope).forEach((a) => gsap.fromTo($('img', a), { yPercent: -4, scale: 1.12 }, { yPercent: 4, scale: 1.12, ease: 'none', scrollTrigger: { trigger: a, start: 'top bottom', end: 'bottom top', scrub: true } }));
     $$('.card, .rep, .ab, .oh, .fo, .fact', scope).forEach((c) => {
       if (c.closest('.feat__track') || c.closest('.rail__track')) return;
-      gsap.from(c, { y: 60, opacity: 0, duration: 1.2, ease: 'expo.out', clearProps: 'transform,opacity', scrollTrigger: { trigger: c, start: 'top 92%', once: true } });
+      gsap.from(c, { y: 60, opacity: 0, duration: 1.2, ease: 'expo.out', clearProps: 'transform,opacity', ...noTr(c), scrollTrigger: { trigger: c, start: 'top 92%', once: true } });
     });
-    $$('.rail__track .card', scope).forEach((c, i) => gsap.from(c, { x: 80, opacity: 0, duration: 1.2, delay: i * 0.05, ease: 'expo.out', clearProps: 'transform,opacity', scrollTrigger: { trigger: '#rail-track', start: 'top 90%', once: true } }));
+    $$('.rail__track .card', scope).forEach((c, i) => gsap.from(c, { x: 80, opacity: 0, duration: 1.2, delay: i * 0.05, ease: 'expo.out', clearProps: 'transform,opacity', ...noTr(c), scrollTrigger: { trigger: '#rail-track', start: 'top 90%', once: true } }));
     $$('.amen li, .loc__l li', scope).forEach((li, i) => gsap.from(li, { opacity: 0, y: 26, duration: 1, ease: 'expo.out', scrollTrigger: { trigger: li, start: 'top 94%', once: true } }));
     $$('#feat, #rail, .grid--cat', scope).forEach((sec) => ScrollTrigger.create({ trigger: sec, start: 'top 60%', end: 'bottom 40%', onToggle: (self) => { railHold += self.isActive ? 1 : -1; const ru = $('.rail-ui'); if (ru) ru.classList.toggle('is-off', railHold > 0); } }));
     $$('.foot__name', scope).forEach((n) => gsap.fromTo(n, { yPercent: 16 }, { yPercent: 0, ease: 'none', scrollTrigger: { trigger: '#foot', start: 'top bottom', end: 'bottom bottom', scrub: true } }));
@@ -723,16 +738,19 @@
     initRailLabel(page);
     initSticky();
     initGlobe(page);
-    const delay = entry ? 0.1 : 0;
+    const delay = entry ? 0.3 : 0;
     if (ns === 'home') { pageHome(page, pageMM, entry); }
     else if (ns === 'projects') pageProjects(page);
     else if (ns === 'project') pageProject(page);
     // scrollto internes
     $$('[data-scrollto]', page).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); const t = $(a.getAttribute('href')); t && scrollTo(t); }));
-    revealHeroChars(page, entry ? delay : 0);
+    const mmRef = pageMM;
+    revealHeroChars(page, delay, ns === 'home' ? () => { if (pageMM === mmRef) armHeroFade(page, mmRef); } : null);
     requestAnimationFrame(() => ScrollTrigger.refresh());
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (pageMM === mmRef) ScrollTrigger.refresh(); });
     document.dispatchEvent(new CustomEvent('mjg:page', { detail: { entry: !!entry } }));
-    listen(window, 'resize', () => { clearTimeout(initPage._t); initPage._t = setTimeout(() => ScrollTrigger.refresh(), 250); });
+    let lastW = innerWidth;
+    listen(window, 'resize', () => { clearTimeout(initPage._t); initPage._t = setTimeout(() => { if (innerWidth !== lastW) { lastW = innerWidth; ScrollTrigger.refresh(); } }, 250); });
   }
   function labelFor(ns, title) { const t = (title || '').split(' — ')[0]; return ns === 'home' ? 'Marie-Josée Grimard' : t; }
 
@@ -755,13 +773,15 @@
       tl.to(blades, { yPercent: -101, duration: 0.72, ease: 'power4.inOut', stagger: 0.055 }, 0.15);
     });
   }
-  async function go(url, label, push = true) {
-    if (busy) return; busy = true;
+  let pendingBack = null;
+  async function go(url, label, push = true, restoreY = 0) {
+    if (busy) { if (!push) pendingBack = { url, y: restoreY }; return; } busy = true;
     try {
       const fetched = fetch(url, { credentials: 'same-origin' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); });
       if (sheetOpen) setSheet(false);
       await curtainIn(label);
-      const html = await fetched;
+      let html = await fetched;
+      if (pendingBack) { const n = pendingBack; pendingBack = null; url = n.url; push = false; restoreY = n.y; html = await fetch(url, { credentials: 'same-origin' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); }); } // retour arrière pendant le rideau : on abandonne la destination initiale
       const doc = new DOMParser().parseFromString(html, 'text/html');
       const next = doc.getElementById('page');
       if (!next) { location.href = url; return; }
@@ -774,32 +794,33 @@
       old.replaceWith(document.adoptNode(next));
       document.body.dataset.dest = next.dataset.dest || ''; if (!next.dataset.dest) delete document.body.dataset.dest;
       window.scrollTo(0, 0); lenis && lenis.scrollTo(0, { immediate: true, force: true });
+      navLastY = 0; navAcc = 0;
       if (nav) nav.classList.remove('is-hidden');
       // ScrollTrigger global de navigation (recréé car tué)
       bindGlobalTriggers();
       initPage(true);
+      if (restoreY > 0) requestAnimationFrame(() => requestAnimationFrame(() => { ScrollTrigger.refresh(); window.scrollTo(0, restoreY); lenis && lenis.scrollTo(restoreY, { immediate: true, force: true }); }));
       await curtainOut();
     } catch (e) {
       location.href = url;
-    } finally { busy = false; }
+    } finally { busy = false; if (pendingBack) { const n = pendingBack; pendingBack = null; go(n.url, '', false, n.y); } }
   }
   function bindGlobalTriggers() {
-    ScrollTrigger.create({
-      start: 0, end: 'max',
-      onUpdate: (self) => {
-        const y = self.scroll();
-        if (nav) nav.classList.toggle('is-hidden', y > 600 && self.direction === 1 && !sheetOpen);
-        const bar = $('#rail-b'), num = $('#rail-n'), ru = $('.rail-ui');
-        if (ru) ru.style.opacity = y > innerHeight * 0.8 && self.progress < 0.975 ? 1 : 0;
-        if (bar) bar.style.transform = `scaleY(${self.progress.toFixed(4)})`;
-        if (num) num.textContent = String(Math.round(self.progress * 100)).padStart(2, '0');
-      },
-    });
+    navLastY = window.scrollY || 0; navAcc = 0;
+    ScrollTrigger.create({ start: 0, end: 'max', onUpdate: navScroll });
   }
   document.addEventListener('click', (e) => {
     const a = e.target.closest && e.target.closest('a[href]');
     if (!a || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    if (a.target === '_blank' || a.hasAttribute('download') || a.hasAttribute('data-lang') || a.classList.contains('sheet__lang')) return;
+    if (a.target === '_blank' || a.hasAttribute('download')) return;
+    if (a.hasAttribute('data-lang') || a.classList.contains('sheet__lang')) {
+      if (REDUCE || busy) return;
+      e.preventDefault(); busy = true;
+      try { sessionStorage.setItem('mjg-lsw', '1'); } catch (er) { /* noop */ }
+      const dest = a.href; setTimeout(() => { location.href = dest; }, 1500);
+      curtainIn((a.getAttribute('hreflang') || '') === 'en' ? 'English' : 'Français').then(() => { location.href = dest; });
+      return;
+    }
     const href = a.getAttribute('href');
     if (!href || href.startsWith('#') || /^(mailto:|tel:)/.test(href)) return;
     const u = new URL(a.href, location.href);
@@ -809,7 +830,16 @@
     const lab = a.querySelector('.card__name, .dp__name, .drow__t, .oh b, .pnext__t, .fo__b b, .sheet__t') || a;
     go(u.href, (lab.textContent || '').trim().slice(0, 40));
   });
-  window.addEventListener('popstate', () => go(location.href, '', false));
+  window.addEventListener('popstate', (e) => go(location.href, '', false, (e.state && e.state.y) | 0));
+  // position de défilement mémorisée dans l’entrée d’historique (retour arrière à la même hauteur)
+  let ysT = 0;
+  window.addEventListener('scroll', () => { clearTimeout(ysT); ysT = setTimeout(() => { try { history.replaceState({ y: Math.round(window.scrollY) }, ''); } catch (e) { /* noop */ } }, 200); }, { passive: true });
+  // retour depuis le cache avant/arrière : jamais de rideau resté fermé ni de page figée
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    busy = false; curtain.style.visibility = 'hidden'; gsap.set(blades, { yPercent: 101 }); root.classList.remove('lsw');
+    lenis && lenis.start(); document.body.style.overflow = ''; ScrollTrigger.refresh();
+  });
 
   /* ============================================================ DÉMARRAGE (chargeur à la première visite) */
   function boot() {
@@ -817,6 +847,14 @@
     $$('#nav a, #sheet a, #stickybar').forEach((a) => { const h = a.getAttribute('href'); if (h && !h.startsWith('#') && !/^(mailto:|tel:|https?:)/.test(h)) a.setAttribute('href', a.href); });
     const seen = root.classList.contains('seen');
     const loader = $('#loader');
+    if (root.classList.contains('lsw')) {
+      if (!REDUCE) { gsap.set(blades, { yPercent: 0 }); gsap.set(cLabel, { opacity: 0 }); curtain.style.visibility = 'visible'; }
+      root.classList.remove('lsw');
+      if (loader) loader.style.display = 'none';
+      initPage(true);
+      if (!REDUCE) curtainOut();
+      return;
+    }
     const start = () => { initPage(false); };
     if (REDUCE || seen || !loader) { start(); return; }
     const num = $('#loader-num'), bar = $('.loader__bar');
