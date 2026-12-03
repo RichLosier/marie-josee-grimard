@@ -799,10 +799,10 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px soli
 .js-failed .manifesto__text .w{color:var(--ink)}
 
 /* page de politique de confidentialité */
-.prose--policy{padding-bottom:clamp(3rem,6vw,6rem)}
+.prose--policy{padding:0 var(--pad) clamp(3rem,6vw,6rem)}
 .prose--policy h2{font-family:var(--serif);font-weight:400;font-size:clamp(1.5rem,2.4vw,2.1rem);line-height:1.15;margin:2.4rem 0 .8rem;max-width:30ch}
 .prose--policy p,.prose--policy li{max-width:68ch}
-.prose--policy ul{margin:.8rem 0 0 1.2rem;color:var(--ink2);font-size:1.08rem}
+.prose--policy ul{list-style:disc;margin:.8rem 0 0 1.2rem;color:var(--ink2);font-size:1.08rem}
 .prose--policy a{text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
 .prose--policy code{font-size:.92em}
 .ptable{overflow-x:auto;margin:1rem 0;border:1px solid var(--ink);border-radius:14px;max-width:100%}
