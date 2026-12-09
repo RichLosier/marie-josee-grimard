@@ -783,6 +783,11 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px soli
 @media (max-width:800px){
   .ck{left:12px;right:12px;width:auto;bottom:calc(12px + env(safe-area-inset-bottom));border-radius:20px;padding:1.05rem 1.05rem .9rem}
   .ck__t{font-size:1.5rem}
+  .ck{padding:.85rem .95rem .7rem}
+  .ck__t{font-size:1.3rem}
+  .ck__d{margin-top:.35rem;font-size:.84rem;line-height:1.42}
+  .ck__btns{margin-top:.7rem}
+  .ck__links{margin-top:.2rem}
   .cform .mailform__fb{grid-column:1}
 }
 @media (prefers-reduced-motion:reduce){.ck{transition:opacity .2s;transform:none}.ck__sw,.ck__sw::after{transition:none}}
@@ -810,3 +815,17 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px soli
 .ptable th,.ptable td{text-align:left;vertical-align:top;padding:.7rem .9rem;border-bottom:1px solid var(--line)}
 .ptable th{background:var(--bone);font-weight:700;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase}
 .ptable tr:last-child td{border-bottom:0}
+
+/* L17 : lien vers le questionnaire */
+.ctaband__q{margin-top:1.1rem;font-size:.95rem}.ctaband__q a{color:inherit;text-decoration:underline;text-underline-offset:.25em;opacity:.9}.ctaband__q a:hover{opacity:1}
+.cbook__q{margin-top:1rem}.cbook__q a{color:inherit;text-decoration:underline;text-underline-offset:.25em}
+
+/* S-1 : bouton de retrait du consentement (politique) */
+.consent-withdraw{margin:1.6rem 0 0;padding:1.1rem 1.2rem;border:1px solid #000;border-radius:14px;max-width:68ch}
+.consent-withdraw p{margin:.4rem 0}
+.consent-withdraw__b{min-height:48px;padding:.5rem 1.1rem;border:1px solid #000;border-radius:999px;background:#fff;color:var(--ink);font:700 .92rem/1.2 var(--sans);cursor:pointer;transition:background .25s var(--ui),color .25s var(--ui)}
+.consent-withdraw__b:hover,.consent-withdraw__b:focus-visible{background:#000;color:#fff}
+.consent-withdraw__m{font-weight:700}
+/* L18 suite 3 : le bandeau ouvert ne masque plus la fin de page ni les confirmations */
+html.ck-open body{padding-bottom:calc(var(--ck-h,0px) + 16px)}
+html.ck-open{scroll-padding-bottom:calc(var(--ck-h,0px) + 24px)}

@@ -130,7 +130,7 @@
     if (REDUCE) { fail(); return; }
     const col = {};
     $$('.gl__lab[data-k]', gEl).forEach((l) => { col[l.dataset.k] = getComputedStyle(l).getPropertyValue('--dest').trim(); });
-    const boot = () => import(ABS_ROOT + 'assets/js/globe.js')
+    const boot = () => import(ABS_ROOT + 'assets/js/globe.js?v=4')
       .then((m) => m.createGlobe({ el: gEl, root: ABS_ROOT, gsap, reduce: REDUCE, colors: col }))
       .then((g) => {
         if (!g) { fail(); return; }
@@ -291,7 +291,7 @@
           body += '\n\n' + (FR ? 'Mon courriel : ' : 'My email: ') + fd.get('email');
         }
         location.href = `mailto:${f.dataset.to}?subject=${encodeURIComponent(f.dataset.subject || '')}&body=${encodeURIComponent(body)}`;
-        const fb = $('[data-fallback]', f); if (fb) setTimeout(() => { fb.hidden = false; }, 1200); // aucune application de courriel ouverte : l’adresse et la réservation restent à portée
+        const fb = $('[data-fallback]', f); if (fb) setTimeout(() => { fb.hidden = false; if (window.mjgReveal) window.mjgReveal(fb); }, 1200); // aucune application de courriel ouverte : l’adresse et la réservation restent à portée
       });
     });
     const p = new URLSearchParams(location.search).get('p');
@@ -314,7 +314,10 @@
 
   /* ============================================================ ACCUEIL */
   let stage = null;
-  const srcFor = (v) => (v.dataset.webm && v.canPlayType('video/webm; codecs="vp9"') ? v.dataset.webm : v.dataset.src);
+  // L17 : petits écrans et connexions lentes → variante 720p (-sm) ; bureau → original 1080p
+  const SMALL = Math.min(innerWidth, (screen && screen.width) || innerWidth) < 1000 || !!(navigator.connection && /(^|-)(2g|3g)$/.test(navigator.connection.effectiveType || ''));
+  const sm = (u) => (SMALL && u ? u.replace(/\.(webm|mp4)$/, '-sm.$1') : u);
+  const srcFor = (v) => sm(v.dataset.webm && v.canPlayType('video/webm; codecs="vp9"') ? v.dataset.webm : v.dataset.src);
   const SAVE = !!(navigator.connection && navigator.connection.saveData);
   function pageHome(scope, mm, entry) {
     const hero = $('#hero');
@@ -331,8 +334,8 @@
 
     // WebGL après le LCP
     function startGL() {
-      if (stage || !hero.isConnected || REDUCE) return;
-      import(ABS_ROOT + 'assets/js/stage.js')
+      if (stage || !hero.isConnected || REDUCE || !FINE || SMALL) return; // L17 : pas de scène WebGL sur écran tactile ou petit écran (la vidéo s’affiche seule)
+      import(ABS_ROOT + 'assets/js/stage.js?v=4')
         .then((m) => m.createStage({ canvas: $('#stage', hero), hero, imgs: film ? [] : imgs, video: film ? video : null, root: ABS_ROOT, debug: DEBUG }))
         .then((s) => { if (!s) return; stage = s; if (!film) s.go(cur, true); onCleanup(() => { s.destroy(); stage = null; }); })
         .catch(() => {});

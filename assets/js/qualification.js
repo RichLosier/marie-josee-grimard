@@ -10,15 +10,34 @@
   var PRIV = (SCR && SCR.getAttribute("data-privacy")) || (L === "en" ? "/en/privacy/" : "/fr/confidentialite/");
   var M = { api: API, home: L === "en" ? "/en/" : "/fr/", calendly: "https://calendly.com/mariejoseegrimard/immobiliersud", politiqueVersion: "site-marie-2026-11-22" };
   /* UTM : gardés le temps de la visite (sessionStorage), sans rien envoyer avant l'envoi final */
-  var UK = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "fbclid", "gclid"];
-  var utm = {};
-  try { utm = JSON.parse(sessionStorage.getItem("mjg_utm") || "{}"); } catch (e) {}
+  var UK = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
+  /* S-9 : fbclid et gclid ne sont ni écrits ni envoyés avant l'acceptation de la mesure publicitaire (mémoire seulement) */
+  var CK = ["fbclid", "gclid"], clk = {};
+  try { var qc = new URLSearchParams(location.search); CK.forEach(function (k) { var v = qc.get(k); if (v) clk[k] = v.trim().slice(0, 120); }); } catch (e) {}
+  function pubOk() { try { return !!(window.mjgTrack && window.mjgTrack.consent && window.mjgTrack.consent().m); } catch (e) { return false; } }
+  /* L17 : même clé que track.js (mjg_utm : UTM, fbclid, gclid, référent, page d'arrivée), écrite dès l'arrivée ; relue au moment de l'envoi */
+  function lireUtm() { try { var o = JSON.parse(sessionStorage.getItem("mjg_utm") || "{}"); o = o && typeof o === "object" ? o : {}; CK.forEach(function (k) { if (!pubOk()) delete o[k]; }); return o; } catch (e) { return {}; } }
+  var utm = lireUtm();
   try {
     var q = new URLSearchParams(location.search), n = 0, neuf = {};
     UK.forEach(function (k) { var v = q.get(k); if (v) { neuf[k] = v.trim().slice(0, 120); n++; } });
-    if (n) { utm = neuf; utm.landing = location.pathname; sessionStorage.setItem("mjg_utm", JSON.stringify(utm)); }
+    var meme = n && UK.every(function (k) { return (neuf[k] || "") === (utm[k] || "") || !neuf[k]; });
+    if (n && !meme) {
+      var ref = ""; try { var h = new URL(document.referrer).hostname; if (h && h !== location.hostname) ref = h; } catch (e) {}
+      utm = neuf; if (ref) utm.referrer = ref; utm.landing = location.pathname; utm.at = Date.now();
+      sessionStorage.setItem("mjg_utm", JSON.stringify(utm));
+    } else if (!Object.keys(utm).length) {
+      var r2 = ""; try { var h2 = new URL(document.referrer).hostname; if (h2 && h2 !== location.hostname) r2 = h2; } catch (e) {}
+      utm = { landing: location.pathname, at: Date.now() }; if (r2) utm.referrer = r2;
+      sessionStorage.setItem("mjg_utm", JSON.stringify(utm));
+    }
   } catch (e) {}
-  M.utm = function () { return utm; };
+  M.utm = function () {
+    var o = lireUtm(); o = Object.keys(o).length ? o : utm;
+    var c = {}; Object.keys(o).forEach(function (k) { c[k] = o[k]; });
+    CK.forEach(function (k) { if (!pubOk()) delete c[k]; else if (clk[k] && !c[k]) c[k] = clk[k]; });
+    return c;
+  };
   // Lien personnel envoye par Maya sur Messenger (?t=<jeton>) : relie le formulaire au meme dossier (zero doublon D1/Zoho).
   var jeton = "";
   try {
@@ -42,7 +61,7 @@
     try { ok = !!(window.mjgTrack && window.mjgTrack.consent && window.mjgTrack.consent().m && typeof window.fbq === "function"); } catch (e) {}
     if (!ok) return o;
     function ck(n) { var m = document.cookie.match(new RegExp("(?:^|; )" + n + "=([^;]*)")); return m ? decodeURIComponent(m[1]).slice(0, 200) : ""; }
-    o.actif = true; o.fbp = ck("_fbp"); o.fbc = ck("_fbc") || (utm.fbclid ? "fb.1." + Date.now() + "." + utm.fbclid : "");
+    o.actif = true; o.fbp = ck("_fbp"); var uf = M.utm(); o.fbc = ck("_fbc") || (uf.fbclid ? "fb.1." + Date.now() + "." + uf.fbclid : "");
     return o;
   };
   M.eventId = function (nom) { var a = new Uint8Array(8); crypto.getRandomValues(a); var h = ""; for (var i = 0; i < a.length; i++) h += ("0" + a[i].toString(16)).slice(-2); return nom.toLowerCase() + "-" + Date.now().toString(36) + "-" + h; };
@@ -172,11 +191,27 @@
         })
         .catch(function (x) { if (x !== 0) err("reseau", T.eReseau); bouton.disabled = false; bouton.firstChild.textContent = T.envoyer; envoiEnCours = false; });
     }
+    function ouvrirCalendly(url) {
+      function go2() { try { window.Calendly.initPopupWidget({ url: url }); } catch (e) { location.assign(url); } }
+      if (window.Calendly) return go2();
+      var l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://calendly.com/assets/external/widget.css"; document.head.appendChild(l);
+      var s = document.createElement("script"); s.src = "https://calendly.com/assets/external/widget.js"; s.async = true; s.onload = go2; s.onerror = function () { location.assign(url); }; document.head.appendChild(s);
+    }
     function merci() {
       document.getElementById("entete-q").hidden = true;
-      var cal = M.calendly + "?utm_source=site&utm_medium=pages&utm_campaign=mjg-site&utm_content=merci";
-      zone.innerHTML = "<div class='qmerci' tabindex='-1' id='merci'><h2>" + esc(T.merciT.replace("{p}", R.prenom)) + "</h2><p>" + esc(T.merci) + "</p><div class='qactions'><a class='btn btn--flame' href='" + cal + "' target='_blank' rel='noopener'><span class='btn__t'>" + esc(T.reserver) + "</span></a><a class='btn btn--ghost btn--back' href='" + M.home + "'><span class='btn__t'>" + esc(T.accueil) + "</span></a></div></div>";
-      document.getElementById("merci").focus(); annonce.textContent = T.merciT.replace("{p}", R.prenom);
+      var u0 = M.utm() || {}, pc = new URLSearchParams();
+      ["utm_source", "utm_medium", "utm_campaign", "utm_term"].forEach(function (k) { if (u0[k]) pc.set(k, String(u0[k]).slice(0, 100)); });
+      pc.set("utm_content", "merci");
+      pc.set("salesforce_uuid", jeton ? "t." + jeton : "s." + M.sessionId()); // relie la réservation Calendly au même dossier (webhook /calendly)
+      var cal = M.calendly + "?" + pc.toString();
+      zone.innerHTML = "<div class='qmerci' tabindex='-1' id='merci'><h2>" + esc(T.merciT.replace("{p}", R.prenom)) + "</h2><p>" + esc(T.merci) + "</p><div class='qactions'><a class='btn btn--flame' id='merci-cal' href='" + cal + "' target='_blank' rel='noopener' data-cal-popup><span class='btn__t'>" + esc(T.reserver) + "</span></a><a class='btn btn--ghost btn--back' href='" + M.home + "'><span class='btn__t'>" + esc(T.accueil) + "</span></a></div></div>";
+      var elMerci = document.getElementById("merci"); elMerci.focus({ preventScroll: true }); if (window.mjgReveal) window.mjgReveal(elMerci, true); else elMerci.scrollIntoView({ block: "start" }); annonce.textContent = T.merciT.replace("{p}", R.prenom);
+      // L17 : fenêtre Calendly intégrée. track.js l'ouvre (et envoie Schedule seul à la réservation) ; sans track.js, on l'ouvre ici.
+      var lienCal = document.getElementById("merci-cal");
+      if (lienCal && !window.mjgTrack) lienCal.addEventListener("click", function (e) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault(); ouvrirCalendly(lienCal.href);
+      });
     }
     zone.addEventListener("submit", function (e) {
       e.preventDefault();

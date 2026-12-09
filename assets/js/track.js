@@ -34,7 +34,8 @@
     set: (k, v, s) => { try { (s || localStorage).setItem(k, v); } catch (e) { /* noop */ } },
     del: (k, s) => { try { (s || localStorage).removeItem(k); } catch (e) { /* noop */ } },
   };
-  const uid = () => (W.crypto && crypto.randomUUID ? crypto.randomUUID() : 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+  const rnd36 = () => { try { const a = new Uint32Array(2); crypto.getRandomValues(a); return a[0].toString(36) + a[1].toString(36); } catch (e) { return Math.random().toString(36).slice(2, 12); } };
+  const uid = () => 'ev-' + Date.now().toString(36) + '-' + rnd36(); // forme exigée par /capi du Worker (dédup navigateur+serveur)
   const cookie = (n) => { const m = D.cookie.match(new RegExp('(?:^|; )' + n + '=([^;]*)')); return m ? decodeURIComponent(m[1]) : ''; };
 
   /* ------------------------------------------------------------ couche d’événements */
@@ -50,23 +51,58 @@
 
   /* ------------------------------------------------------------ attribution (UTM, référent) */
   const UKEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
-  const attr = { cur: {}, ref: '', first: null };
+  const AKEY = 'mjg_utm';
+  const attr = { cur: {}, ref: '', first: null, sess: null };
+  const CKEYS = ['fbclid', 'gclid'];   // S-9 : identifiants de clic publicitaire (gardés en mémoire tant que la mesure publicitaire n’est pas acceptée)
+  const clk = {};
   safe(() => {
     const q = new URLSearchParams(location.search);
-    UKEYS.concat(['fbclid', 'gclid']).forEach((k) => { const v = q.get(k); if (v) attr.cur[k] = v.slice(0, 255); });
+    UKEYS.forEach((k) => { const v = q.get(k); if (v) attr.cur[k] = v.slice(0, 255); });
+    // S-9 : sans le oui à la publicité (déjà donné lors d’une visite précédente = c.m === 1 stocké), fbclid/gclid restent en mémoire seulement
+    let adm = false; try { const c0 = JSON.parse(store.get(KEY) || 'null'); adm = !!(HAS_M && c0 && c0.v === cfg.v && c0.m === 1); } catch (e) { adm = false; }
+    CKEYS.forEach((k) => { const v = q.get(k); if (v) (adm ? attr.cur : clk)[k] = v.slice(0, 255); });
     let ref = (q.get('mjg_ref') || '').toLowerCase().replace(/[^a-z0-9.-]/g, '').slice(0, 80);
     if (q.has('mjg_ref')) { q.delete('mjg_ref'); const s = q.toString(); history.replaceState(history.state, '', location.pathname + (s ? '?' + s : '') + location.hash); }
     if (!ref && D.referrer) { try { const h = new URL(D.referrer).hostname; if (h && h !== location.hostname) ref = h; } catch (e) { /* noop */ } }
     attr.ref = ref;
-    // dernier contact : repris de la session seulement si cette visite n’a rien apporté (changement de langue)
-    const prev = store.get('mjg-attr', sessionStorage);
-    if (prev && !Object.keys(attr.cur).length && !attr.ref) { const o = JSON.parse(prev); attr.cur = o.cur || {}; attr.ref = o.ref || ''; }
+    // L17 : attribution de la visite écrite DÈS L’ARRIVÉE dans sessionStorage (clé unique mjg_utm, lue aussi par la bulle et le questionnaire),
+    // sans attendre le consentement : rien ne quitte le navigateur avant un envoi du visiteur (message, questionnaire). Effacée à la fermeture de l’onglet.
+    // Nouvelle source (UTM dans l’URL) = nouvelle attribution ; sinon la 1re de la visite est gardée.
+    // S-9 : fbclid et gclid n’entrent jamais ici avant l’acceptation de la mesure publicitaire (voir adoptClk).
+    let s = null; try { s = JSON.parse(store.get(AKEY, sessionStorage) || 'null'); } catch (e) { s = null; }
+    if (!s || typeof s !== 'object') s = null;
+    const neuf = Object.keys(attr.cur).length > 0;
+    const meme = s && neuf && Object.keys(attr.cur).every((k) => s[k] === attr.cur[k]);
+    if (!s || (neuf && !meme)) {
+      s = { ...attr.cur, referrer: attr.ref || '', landing: location.pathname.slice(0, 200), at: Date.now() };
+      if (!s.referrer) delete s.referrer;
+      store.set(AKEY, JSON.stringify(s), sessionStorage);
+    }
+    attr.sess = s;
+    (adm ? UKEYS.concat(CKEYS) : UKEYS).forEach((k) => { if (!attr.cur[k] && s[k]) attr.cur[k] = s[k]; });
+    if (!adm) { CKEYS.forEach((k) => { if (s[k]) delete s[k]; }); store.set(AKEY, JSON.stringify(s), sessionStorage); } // une visite d’avant S-9 peut en avoir laissé : retirés
+    if (!attr.ref && s.referrer) attr.ref = s.referrer;
   })();
   const persistAttr = safe(() => {
     store.set('mjg-attr', JSON.stringify({ cur: attr.cur, ref: attr.ref }), sessionStorage);
     let f = null; try { f = JSON.parse(store.get('mjg-first') || 'null'); } catch (e) { f = null; }
     if (!f || Date.now() - f.t > 90 * 864e5) { f = { t: Date.now(), cur: attr.cur, ref: attr.ref }; store.set('mjg-first', JSON.stringify(f)); }
     attr.first = f;
+  });
+  // S-9 : après l’acceptation de la mesure publicitaire seulement, fbclid/gclid rejoignent l’attribution (comportement d’avant S-9 conservé).
+  const adoptClk = safe(() => {
+    let s = attr.sess || {}; let ch = false;
+    CKEYS.forEach((k) => { if (clk[k] && s[k] !== clk[k]) { s[k] = clk[k]; ch = true; } if (s[k]) attr.cur[k] = s[k]; });
+    attr.sess = s; if (ch) store.set(AKEY, JSON.stringify(s), sessionStorage);
+  });
+  // Sans consentement publicitaire (refus, retrait, GPC, aucun choix) : fbclid/gclid effacés de la mémoire, de mjg_utm, mjg-attr et mjg-first.
+  const dropClk = safe(() => {
+    CKEYS.forEach((k) => { delete attr.cur[k]; delete clk[k]; if (attr.sess) delete attr.sess[k]; if (attr.first && attr.first.cur) delete attr.first.cur[k]; });
+    if (attr.sess) store.set(AKEY, JSON.stringify(attr.sess), sessionStorage);
+    let a = null; try { a = JSON.parse(store.get('mjg-attr', sessionStorage) || 'null'); } catch (e) { a = null; }
+    if (a && a.cur) { CKEYS.forEach((k) => { delete a.cur[k]; }); store.set('mjg-attr', JSON.stringify(a), sessionStorage); }
+    let f = null; try { f = JSON.parse(store.get('mjg-first') || 'null'); } catch (e) { f = null; }
+    if (f && f.cur) { CKEYS.forEach((k) => { delete f.cur[k]; }); store.set('mjg-first', JSON.stringify(f)); }
   });
   const attrProps = () => {
     const o = { ...attr.cur }; if (attr.ref) o.referrer_host = attr.ref;
@@ -76,12 +112,15 @@
   const touch = () => { const c = attr.cur; return { source: c.utm_source || attr.ref || (attr.first && attr.first.cur.utm_source) || 'direct', medium: c.utm_medium || (attr.ref ? 'referral' : 'none'), campaign: c.utm_campaign || '', content: c.utm_content || '', term: c.utm_term || '' }; };
 
   /* ------------------------------------------------------------ correspondance Meta */
+  const chatData = (ev) => { const o = { placement: 'chat' }; ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content'].forEach((k) => { if (ev[k]) o[k] = ev[k]; }); if (ev.referrer_host) o.referrer_host = ev.referrer_host; return o; };
   const metaFor = (ev) => {
     switch (ev.event) {
       case 'page_view': return [{ n: 'PageView' }];
       case 'project_view': return [{ n: 'ViewContent', d: { content_name: ev.project, content_ids: [ev.project], content_type: 'product', content_category: ev.destination || undefined } }];
       case 'phone_click': case 'email_click': case 'form_submit': return [{ n: 'Contact' }];
-      case 'booking_completed': return [{ n: 'Schedule' }, { n: 'Lead' }];
+      case 'booking_completed': return [{ n: 'Schedule' }]; // L17 : plus de 2e Lead (le Lead vient du questionnaire)
+      case 'chat_open': return [{ n: 'ChatOpen', c: true, d: chatData(ev) }];
+      case 'chat_first_message': return [{ n: 'Contact', d: chatData(ev) }];
       default: return [];
     }
   };
@@ -113,13 +152,23 @@
     if (loaded.meta || !cfg.meta.pixel) return; loaded.meta = true;
     (function (f, b, e, v, n, t, s) { if (f.fbq) return; n = f.fbq = function () { n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments); }; if (!f._fbq) f._fbq = n; n.push = n; n.loaded = !0; n.version = '2.0'; n.queue = []; t = b.createElement(e); t.async = !0; t.src = v; s = b.getElementsByTagName(e)[0]; s.parentNode.insertBefore(t, s); })(W, D, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
     W.fbq.disablePushState = true;                 // les pages virtuelles sont comptées une fois, par notre couche
+    W.fbq.allowDuplicatePageViews = true;          // L17 : sans ce drapeau, fbevents rejette le PageView des pages virtuelles (navigation interne)
     W.fbq('set', 'autoConfig', false, cfg.meta.pixel); // pas de capture automatique de boutons ni de formulaires
     W.fbq('init', cfg.meta.pixel);
   });
 
   const fbcValue = () => cookie('_fbc') || (attr.cur.fbclid ? 'fb.1.' + Date.now() + '.' + attr.cur.fbclid : '');
-  const relayCapi = safe((name, id, data) => {
-    if (!cfg.meta.capi) return;
+  // L18 suite 6 (§ 4.3) : le consentement publicitaire vaut seulement s'il est AUSSI enregistré dans ce navigateur (mjg-consent, m = 1, bonne version).
+  // Un retrait fait dans un autre onglet efface mjg-consent : ce contrôle arrête la mesure ici même si l'événement « storage » n'est pas encore traité.
+  const stockeM = () => { let c = null; try { c = JSON.parse(store.get(KEY) || 'null'); } catch (e) { c = null; } return !!(HAS_M && c && c.v === cfg.v && c.m === 1); };
+  const pubOk = () => consent.m && stockeM();
+  const temoinsMeta = () => { expireCookie('_fbp'); expireCookie('_fbc'); };
+  const effacerTemoinsMetaSiPasDeChoix = () => { if (pubOk()) return; temoinsMeta(); [400, 1500, 4000].forEach((ms) => setTimeout(() => { if (!pubOk()) temoinsMeta(); }, ms)); }; // fbevents.js déjà chargé peut reposer _fbp juste après : on repasse
+
+  const relayCapi = safe((name, id, data, essai = 0) => {
+    if (!cfg.meta.capi || !pubOk()) return; // S-1 : plus rien après un retrait, même pour un envoi qui attendait _fbp ; § 4.3 : consentement relu dans le stockage
+    // 1re page après le « oui » : fbevents.js n'a pas encore posé _fbp ; on attend au plus 2 s pour que le serveur reçoive le même fbp que le pixel.
+    if (!cookie('_fbp') && essai < 10) { setTimeout(() => relayCapi(name, id, data, essai + 1), 200); return; }
     fetch(cfg.meta.capi, { method: 'POST', mode: 'cors', keepalive: true, headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ event_name: name, event_id: id, url: location.href.split('#')[0].slice(0, 300), fbp: cookie('_fbp'), fbc: fbcValue(), custom_data: data || undefined, pixel_consent: true }) }).catch(() => {});
   });
@@ -135,8 +184,8 @@
         if (/^(cta_click|booking_completed|form_submit|phone_click|email_click)$/.test(event)) W.clarity('upgrade', event);
       }
     }
-    if (consent.m && cfg.meta.pixel && W.fbq) {
-      metaFor(ev).forEach((m) => { const id = ev.eid ? ev.eid + (m.n === 'Lead' ? '-l' : '') : uid(); W.fbq('track', m.n, m.d || {}, { eventID: id }); relayCapi(m.n, id, m.d); });
+    if (pubOk() && cfg.meta.pixel && W.fbq) {
+      metaFor(ev).forEach((m) => { const id = ev.eid || uid(); W.fbq(m.c ? 'trackCustom' : 'track', m.n, m.d || {}, { eventID: id }); relayCapi(m.n, id, m.d); });
     }
   });
 
@@ -151,11 +200,12 @@
   }
   W.mjgTrack = track;
   track.config = () => ({ analytics: HAS_A, ads: HAS_M, posthog: !!cfg.ph.key, clarity: !!cfg.cl.id, meta: !!cfg.meta.pixel, capi: !!cfg.meta.capi });
-  track.consent = () => ({ ...consent });
+  track.consent = () => ({ ...consent, m: pubOk() }); // § 4.3 : lu aussi par le questionnaire (/lead)
   track.dataLayer = dl;
 
   /* ------------------------------------------------------------ consentement */
   const apply = safe((fromStorage) => {
+    if (consent.m) adoptClk(); else dropClk(); // S-9 : fbclid/gclid seulement avec la mesure publicitaire acceptée
     if (consent.a) { persistAttr(); loadClarity(); loadPostHog(); }
     if (consent.m) loadMeta();
     if (!consent.a && W.clarity && loaded.cl) W.clarity('consentv2', { ad_Storage: 'denied', analytics_Storage: 'denied' });
@@ -170,24 +220,75 @@
     if (!PREVIEW) store.set(KEY, JSON.stringify({ a: consent.a ? 1 : 0, m: consent.m ? 1 : 0, v: cfg.v, t: Date.now() }));
     if (!consent.a) { store.del('mjg-first'); store.del('mjg-attr', sessionStorage); }
     apply(false);
+    refreshStatus();
   });
+  /* ------------------------------------------------------------ S-1 : retirer mon consentement (bouton de la politique, § 9.6) */
+  const ST = {
+    fr: { acc: 'acceptée', ref: 'refusée', none: 'aucun choix', done: 'Votre consentement à la mesure publicitaire est retiré. Le choix vous est proposé de nouveau.' },
+    en: { acc: 'accepted', ref: 'refused', none: 'no choice', done: 'Your consent to advertising measurement has been withdrawn. The choice is offered to you again.' },
+  }[LANG];
+  const refreshStatus = safe(() => {
+    const txt = consent.m ? ST.acc : (consent.set ? ST.ref : ST.none);
+    $$('[data-consent-status]').forEach((el) => { el.textContent = txt; });
+  });
+  const expireCookie = (n) => {
+    const h = location.hostname, parts = h.split('.'), doms = [''];
+    doms.push('; domain=' + h); for (let i = 1; i < parts.length - 1; i++) doms.push('; domain=.' + parts.slice(i).join('.'));
+    doms.forEach((d) => { D.cookie = n + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; path=/' + d + '; SameSite=Lax'; });
+  };
+  const withdraw = safe(() => {
+    consent.a = false; consent.m = false; consent.set = false;
+    store.del(KEY); store.del('mjg-first'); store.del('mjg-attr', sessionStorage);   // le consentement stocké est effacé
+    temoinsMeta(); effacerTemoinsMetaSiPasDeChoix();                                   // témoins de Meta de ce site (§ 4.3 : et nouvelle passe si fbevents les repose)
+    pending.length = 0;
+    apply(false);                                                                      // fbq('consent','revoke'), PostHog et Clarity coupés, fbclid/gclid retirés (dropClk)
+    refreshStatus();
+    $$('[data-consent-msg]').forEach((el) => { el.textContent = ST.done; });
+    W.dispatchEvent(new CustomEvent('mjg:consent-withdrawn'));
+    show(false);                                                                       // le bandeau revient
+    reveal($('.consent-withdraw') || $('[data-consent-msg]'), true);                  // la confirmation reste visible au-dessus du bandeau
+  });
+
   safe(() => {
     const gpc = !!navigator.globalPrivacyControl;
     let c = null; try { c = JSON.parse(store.get(KEY) || 'null'); } catch (e) { c = null; }
     if (c && c.v === cfg.v) { consent.a = HAS_A && c.a === 1; consent.m = HAS_M && c.m === 1; consent.set = true; }
     else if (gpc) { consent.set = true; } // signal Global Privacy Control : refus par défaut, sans bandeau (modifiable par le lien du pied de page)
     if (consent.set) apply(true);
+    effacerTemoinsMetaSiPasDeChoix(); // § 4.3 : page chargée sans consentement publicitaire → témoins Meta présents expirés
   })();
+
+  /* ------------------------------------------------------------ L18 suite 6 (§ 4.3) : retrait synchronisé entre onglets */
+  const surStockage = safe((e) => {
+    if (e.storageArea && e.storageArea !== localStorage) return;
+    if (e.key !== null && e.key !== KEY) return;
+    if (stockeM()) { // un autre onglet a accepté
+      if (!consent.m) { let c = null; try { c = JSON.parse(store.get(KEY) || 'null'); } catch (er) { c = null; } consent.a = HAS_A && !!c && c.a === 1; consent.m = true; consent.set = true; apply(true); refreshStatus(); hide(); }
+      return;
+    }
+    if (!consent.m && !consent.set && !(box && !box.hidden)) { effacerTemoinsMetaSiPasDeChoix(); return; }
+    const retire = e.newValue === null; // clé effacée = retrait (bouton § 9.6) ; valeur avec m = 0 = « Tout refuser »
+    consent.a = false; consent.m = false; consent.set = !retire;
+    pending.length = 0;
+    apply(false);                        // fbq('consent','revoke'), fbclid/gclid retirés
+    temoinsMeta(); effacerTemoinsMetaSiPasDeChoix();
+    refreshStatus();
+    if (retire) show(false);             // le bandeau revient, comme dans l'onglet du retrait
+    else hide();
+  });
+  W.addEventListener('storage', surStockage);
+  D.addEventListener('visibilitychange', safe(() => { if (D.visibilityState === 'visible' && consent.m && !stockeM()) surStockage({ key: KEY, newValue: store.get(KEY), storageArea: localStorage }); }));
+  if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', () => refreshStatus()); else refreshStatus();
 
   /* ------------------------------------------------------------ bandeau */
   const TXT = {
-    fr: { t: 'Votre vie privée', d: 'Avec votre accord, nous mesurons l’usage du site (pages vues, clics, enregistrements anonymisés des écrans) pour l’améliorer, et l’efficacité de nos publicités. Rien n’est chargé avant votre choix.',
+    fr: { t: 'Votre vie privée', d: 'Avec votre accord, nous mesurons l’efficacité de nos publicités sur Meta (Facebook, Instagram). Rien n’est chargé avant votre choix. Sans votre accord, le site compte seulement les pages vues, de façon anonyme et sans témoin.',
       no: 'Tout refuser', yes: 'Tout accepter', more: 'Personnaliser', save: 'Enregistrer mon choix', pol: 'Politique de confidentialité',
-      a: ['Mesure d’audience et comportement', 'Pages vues, clics, défilement et enregistrements d’écran anonymisés (champs de saisie masqués).'],
+      a: ['Mesure d’audience', 'Pages vues et clics, de façon anonyme.'],
       m: ['Publicité', 'Mesure de l’effet de nos publicités sur Meta (Facebook, Instagram).'] },
-    en: { t: 'Your privacy', d: 'With your permission, we measure how the site is used (page views, clicks, anonymised screen recordings) to improve it, and how well our ads perform. Nothing loads before you choose.',
+    en: { t: 'Your privacy', d: 'With your permission, we measure how well our ads perform on Meta (Facebook, Instagram). Nothing loads before you choose. Without it, the site only counts page views, anonymously and without cookies.',
       no: 'Refuse all', yes: 'Accept all', more: 'Customise', save: 'Save my choice', pol: 'Privacy policy',
-      a: ['Audience and behaviour measurement', 'Page views, clicks, scrolling and anonymised screen recordings (input fields masked).'],
+      a: ['Audience measurement', 'Page views and clicks, anonymously.'],
       m: ['Advertising', 'Measures the effect of our ads on Meta (Facebook, Instagram).'] },
   }[LANG];
   let box = null, lastFocus = null;
@@ -204,20 +305,38 @@
     el.addEventListener('click', (e) => {
       const b = e.target.closest('[data-ck]'); if (!b) return;
       const k = b.dataset.ck;
-      if (k === 'more') { const m = $('#ck-more', el); m.hidden = !m.hidden; b.setAttribute('aria-expanded', String(!m.hidden)); $('[data-ck=save]', el).hidden = m.hidden; return; }
+      if (k === 'more') { const m = $('#ck-more', el); m.hidden = !m.hidden; b.setAttribute('aria-expanded', String(!m.hidden)); $('[data-ck=save]', el).hidden = m.hidden; reserve(); return; }
       const ca = $('#ck-a', el), cm = $('#ck-m', el);
       if (k === 'yes') choose(true, true); else if (k === 'no') choose(false, false); else choose(ca && ca.checked, cm && cm.checked);
       hide();
     });
     D.body.appendChild(el); return el;
   };
+  /* L18 suite 3 : sur petit écran le bandeau (fixe, en bas) ne doit jamais masquer une confirmation (merci du questionnaire, repli du formulaire, retrait du consentement).
+     reserve() : tant que le bandeau est ouvert, la page gagne dessous une marge de sa hauteur (--ck-h) et le défilement tient compte du bandeau ;
+     mjgReveal(el, haut) : fait défiler pour que la confirmation reste entière au-dessus du bandeau (ou en haut de l’écran si haut = vrai), et la ré-ajuste si le bandeau s’ouvre ou change de taille ensuite. */
+  const root = D.documentElement; let lastConf = null;
+  const reserve = safe(() => {
+    if (!box || box.hidden) { root.classList.remove('ck-open'); root.style.removeProperty('--ck-h'); return; }
+    root.style.setProperty('--ck-h', Math.ceil(box.getBoundingClientRect().height) + 'px'); root.classList.add('ck-open');
+  });
+  const reveal = safe((el, haut) => {
+    if (!el) return; lastConf = { el, haut: !!haut };
+    const open = box && !box.hidden; const limite = open ? box.getBoundingClientRect().top - 12 : innerHeight;
+    const r = el.getBoundingClientRect();
+    if (haut || r.height > limite - 8) { if (haut || r.top < 0 || r.bottom > limite) el.scrollIntoView({ block: 'start', behavior: 'auto' }); return; }
+    if (r.bottom > limite) W.scrollBy(0, Math.min(r.bottom - limite, Math.max(0, r.top - 8)));
+    else if (r.top < 0) el.scrollIntoView({ block: 'center', behavior: 'auto' });
+  });
+  W.mjgReveal = reveal;
   const show = (focus) => {
     if (!box) box = build();
     const ca = $('#ck-a', box), cm = $('#ck-m', box); if (ca) ca.checked = consent.a; if (cm) cm.checked = consent.m;
-    box.hidden = false; requestAnimationFrame(() => box.classList.add('is-in'));
+    box.hidden = false; requestAnimationFrame(() => box.classList.add('is-in')); reserve(); setTimeout(() => { reserve(); if (lastConf) reveal(lastConf.el, lastConf.haut); }, 80);
     if (focus) { lastFocus = D.activeElement; const m = $('#ck-more', box); m.hidden = false; $('[data-ck=more]', box).setAttribute('aria-expanded', 'true'); $('[data-ck=save]', box).hidden = false; $('[data-ck=no]', box).focus(); }
   };
-  const hide = () => { if (!box) return; box.classList.remove('is-in'); setTimeout(() => { box.hidden = true; }, 350); if (lastFocus && lastFocus.focus) { lastFocus.focus(); lastFocus = null; } };
+  const hide = () => { if (!box) return; root.classList.remove('ck-open'); root.style.removeProperty('--ck-h'); box.classList.remove('is-in'); setTimeout(() => { box.hidden = true; }, 350); if (lastFocus && lastFocus.focus) { lastFocus.focus(); lastFocus = null; } };
+  W.addEventListener('resize', safe(() => { if (box && !box.hidden) { reserve(); if (lastConf) reveal(lastConf.el, lastConf.haut); } }));
   const maybeShow = safe(() => {
     if (!(HAS_A || HAS_M || PREVIEW) || (consent.set && !PREVIEW)) return;
     const seen = D.documentElement.classList.contains('seen');
@@ -238,6 +357,7 @@
   const pageView = safe((detail) => {
     pg.timers.forEach(clearInterval); pg.timers = []; if (pg.io) pg.io.disconnect();
     pg.depth.clear(); pg.moments.clear(); pg.once.clear(); pg.t0 = Date.now();
+    refreshStatus();
     const ns = pageNs();
     track('page_view', { title: D.title, project: ns === 'project' ? slug() : undefined, destination: dest() || undefined, entry: detail && detail.entry ? 'swap' : 'load' });
     if (ns === 'project') track('project_view', { project: slug(), destination: dest() });
@@ -270,12 +390,16 @@
   W.addEventListener('message', (e) => {
     if (e.origin !== 'https://calendly.com' || !e.data || typeof e.data.event !== 'string' || e.data.event.indexOf('calendly.') !== 0) return;
     const m = { 'calendly.event_type_viewed': 'booking_viewed', 'calendly.profile_page_viewed': 'booking_viewed', 'calendly.date_and_time_selected': 'booking_slot_selected', 'calendly.event_scheduled': 'booking_completed' }[e.data.event];
-    if (m && (m !== 'booking_viewed' || once('bv'))) track(m, { placement: lastPlacement });
+    if (m && (m !== 'booking_viewed' || once('bv'))) {
+      const iu = m === 'booking_completed' && e.data.payload && e.data.payload.invitee ? String(e.data.payload.invitee.uri || '') : '';
+      const ci = /\/invitees\/([A-Za-z0-9-]{8,64})$/.exec(iu);
+      track(m, ci ? { placement: lastPlacement, eid: 'cal-' + ci[1].replace(/-/g, '').toLowerCase() + '-s' } : { placement: lastPlacement });
+    }
   });
 
   /* ------------------------------------------------------------ clics, formulaires, vidéos, interactions */
   let lastPlacement = '';
-  const PLACES = [['#nav', 'nav'], ['#sheet', 'menu'], ['#stickybar', 'sticky'], ['.ctaband', 'cta_band'], ['.pbox', 'project_panel'], ['.cbook', 'contact_page'], ['#foot', 'footer'], ['.hero', 'hero'], ['.vert', 'vertical'], ['.film', 'film'], ['.gl', 'globe'], ['.fo', 'featured'], ['.card, .lrow', 'catalogue'], ['.pnext', 'next_project'], ['main', 'content']];
+  const PLACES = [['#nav', 'nav'], ['#sheet', 'menu'], ['#stickybar', 'sticky'], ['.ctaband', 'cta_band'], ['.pbox', 'project_panel'], ['.cbook', 'contact_page'], ['#foot', 'footer'], ['.hero', 'hero'], ['.vert', 'vertical'], ['.film', 'film'], ['.gl', 'globe'], ['.fo', 'featured'], ['.card, .lrow', 'catalogue'], ['.pnext', 'next_project'], ['.qmerci', 'merci'], ['main', 'content']];
   const place = (el) => { for (const [s, n] of PLACES) if (el.closest(s)) return n; return 'page'; };
   const label = (el) => (el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const tick = (f) => setTimeout(safe(f), 0);
@@ -312,6 +436,7 @@
     const t = e.target; if (!t || !t.closest) return;
     const a = t.closest('a[href]'); if (a) onLink(a, e);
     const o = t.closest('[data-consent-open]'); if (o) { e.preventDefault(); show(true); return; }
+    const wd = t.closest('[data-consent-withdraw]'); if (wd) { e.preventDefault(); withdraw(); return; }
     let el;
     if ((el = t.closest('.chip'))) tick(() => { const n = $$('#grid .card').filter((c) => !c.classList.contains('is-hidden')).length; track('filter_change', { filter: el.dataset.f, value: el.dataset.v || 'all', results: n }); if (!n || ($('#none') && !$('#none').hidden)) track('filter_no_results', { filter: el.dataset.f, value: el.dataset.v || 'all' }); });
     else if (t.closest('#freset, #few-reset')) track('filter_reset');
@@ -362,8 +487,13 @@
   }), true);
   D.addEventListener('pointerdown', safe((e) => { if (e.target.closest && e.target.closest('.gl__c') && once('gdrag')) track('globe_interact', { how: 'drag' }); }), true);
 
+  /* ------------------------------------------------------------ L17 : bulle de clavardage (chat-maya.js) */
+  W.addEventListener('mjg:chat-open', safe(() => { if (store.get('mjg_chat_open', sessionStorage)) return; store.set('mjg_chat_open', '1', sessionStorage); track('chat_open', { placement: 'chat' }); }));
+  W.addEventListener('mjg:chat-message', safe(() => { if (store.get('mjg_chat_contact', sessionStorage)) return; store.set('mjg_chat_contact', '1', sessionStorage); track('chat_first_message', { placement: 'chat' }); }));
+
   let errs = 0;
   W.addEventListener('error', safe((e) => { if (errs++ < 3) track('js_error', { message: String(e.message || '').slice(0, 120), file: String(e.filename || '').split('/').pop().slice(0, 40) }); }));
 
+  track.attribution = () => ({ ...(attr.sess || {}) });
   if (cfg.debug) W.mjgTrackDebug = { cfg, consent, pending, loaded, attr };
 })();
