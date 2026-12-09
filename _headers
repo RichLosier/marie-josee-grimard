@@ -3,3 +3,9 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Access-Control-Allow-Origin: *
+
+# L17 : ressources en cache (les JS/CSS sont versionnés par ?v=)
+/assets/*
+  Cache-Control: public, max-age=2592000, stale-while-revalidate=86400
+/vendor/*
+  Cache-Control: public, max-age=31536000, immutable
